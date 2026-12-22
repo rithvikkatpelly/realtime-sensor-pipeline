@@ -1,0 +1,110 @@
+name: realtime-sensor-pipeline
+
+services:
+  kafka:
+    image: apache/kafka:4.1.1
+    ports:
+      - "127.0.0.1:9092:9092"
+    environment:
+      # KRaft: one node is both broker and controller, so no ZooKeeper.
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      # A client reconnects to whatever address the broker advertises, so there
+      # are two: localhost:9092 for your laptop, kafka:29092 for containers.
+      KAFKA_LISTENERS: HOST://0.0.0.0:9092,DOCKER://0.0.0.0:29092,CONTROLLER://localhost:9093
+      KAFKA_ADVERTISED_LISTENERS: HOST://localhost:9092,DOCKER://kafka:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: HOST:PLAINTEXT,DOCKER:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: DOCKER
+      # Internal topics default to 3 replicas, which one broker cannot satisfy.
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      # Topics are created explicitly below, so a typo fails instead of
+      # silently creating a new one-partition topic.
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_LOG_RETENTION_HOURS: 24
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 15s
+
+  # Runs once, creates the topics, then exits with code 0.
+  kafka-init:
+    image: apache/kafka:4.1.1
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/bin/bash", "-ec"]
+    command:
+      - |
+        topics="/opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092"
+        $$topics --create --if-not-exists --topic sensor-readings --partitions 6 --replication-factor 1
+        $$topics --create --if-not-exists --topic sensor-readings-dlq --partitions 1 --replication-factor 1
+        $$topics --list
+
+  timescaledb:
+    image: timescale/timescaledb:2.26.1-pg17
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?run cp .env.example .env first}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run cp .env.example .env first}
+      POSTGRES_DB: ${POSTGRES_DB:?run cp .env.example .env first}
+    volumes:
+      - timescale-data:/var/lib/postgresql/data
+      # Runs only when the data volume is empty. After editing it, reset with
+      # docker compose down -v
+      - ./db/init.sql:/docker-entrypoint-initdb.d/100-init.sql:ro
+    healthcheck:
+      # -h forces TCP: the temporary server used during init has no TCP listener.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  grafana:
+    image: grafana/grafana:12.1.0
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:?run cp .env.example .env first}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?run cp .env.example .env first}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - grafana-data:/var/lib/grafana
+
+  # Idle container; jobs are started with docker compose exec spark ...
+  spark:
+    image: spark:4.0.2-scala2.13-java17-python3-ubuntu
+    user: root  # local dev only: lets Spark write to the named volumes
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    command: ["sleep", "infinity"]
+    init: true
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+    volumes:
+      - ./streaming:/app:ro
+      - spark-ivy:/opt/ivy
+      - spark-checkpoints:/checkpoints
+
+volumes:
+  kafka-data:
+  timescale-data:
+  grafana-data:
+  spark-ivy:
+  spark-checkpoints:
