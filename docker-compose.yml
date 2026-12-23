@@ -88,17 +88,25 @@ services:
 
   # Idle container; jobs are started with docker compose exec spark ...
   spark:
-    image: spark:4.0.2-scala2.13-java17-python3-ubuntu
+    build: ./streaming
     user: root  # local dev only: lets Spark write to the named volumes
     depends_on:
       kafka-init:
         condition: service_completed_successfully
+      timescaledb:
+        condition: service_healthy
     command: ["sleep", "infinity"]
     init: true
     environment:
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      # Standard variables that the Postgres client reads by itself.
+      PGHOST: timescaledb
+      PGUSER: ${POSTGRES_USER}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: ${POSTGRES_DB}
     volumes:
       - ./streaming:/app:ro
+      - ./tests:/tests:ro
       - spark-ivy:/opt/ivy
       - spark-checkpoints:/checkpoints
 

@@ -2,7 +2,7 @@
 
 A streaming data pipeline for factory equipment. Simulated machines send temperature, vibration and pressure readings to Kafka. Spark validates and aggregates them, flags anomalies, and stores the results in TimescaleDB for live Grafana dashboards.
 
-**Status: in progress.** The infrastructure, database schema and sensor simulator are written. The Spark streaming job is next; see the [roadmap](#roadmap).
+**Status: in progress.** The simulator, streaming job and storage are written. The Grafana dashboard is next; see the [roadmap](#roadmap).
 
 ## Architecture
 
@@ -10,12 +10,12 @@ A streaming data pipeline for factory equipment. Simulated machines send tempera
 flowchart LR
     sim["Sensor simulator<br/>(Python)"] --> raw["Kafka<br/>sensor-readings"]
     raw --> spark["Spark Structured<br/>Streaming"]
-    spark -.-> db[("TimescaleDB")]
+    spark --> db[("TimescaleDB")]
     db -.-> grafana["Grafana"]
-    spark -.->|bad records| dlq["Kafka<br/>sensor-readings-dlq"]
+    spark -->|bad records| dlq["Kafka<br/>sensor-readings-dlq"]
 ```
 
-Solid arrows have code in this repo today. Dotted arrows are planned.
+Solid arrows have code in this repo today. The dotted arrow is planned.
 
 | Component | Role | Version |
 |---|---|---|
@@ -54,7 +54,7 @@ Needs Docker Desktop (Compose v2) and Python 3.11+. On Windows, use WSL or Git B
 git clone https://github.com/rithvikkatpelly/realtime-sensor-pipeline.git
 cd realtime-sensor-pipeline
 cp .env.example .env        # then change the passwords
-docker compose up -d
+docker compose up -d --build
 docker compose ps -a        # kafka and timescaledb: healthy; kafka-init: Exited (0)
 ```
 
@@ -76,27 +76,40 @@ docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh \
   --bootstrap-server localhost:9092 --topic sensor-readings --from-beginning --max-messages 5
 ```
 
-**4. Check that Spark can read Kafka.** The first run downloads the connector.
+**4. Start the streaming job** in a second terminal and leave it running. The first run downloads the Kafka connector.
 
 ```bash
-docker compose exec spark /opt/spark/bin/spark-submit \
-  --conf spark.jars.ivy=/opt/ivy \
-  --packages org.apache.spark:spark-sql-kafka-0-10_2.13:4.0.2 \
-  /app/check_kafka.py
+docker compose exec spark bash /app/run.sh stream_job.py
 ```
 
-The connector's `2.13` and `4.0.2` must match the Scala and Spark versions in the image tag.
+If it fails to start, `docker compose exec spark bash /app/run.sh check_kafka.py` tests only the Spark-to-Kafka connection.
 
-**5. Check the tables.**
+**5. Check the results** about 30 seconds after the simulator stops.
 
 ```bash
-docker compose exec timescaledb sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "\dt"'
+docker compose exec timescaledb sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "
+  SELECT (SELECT count(*) FROM sensor_readings) AS readings,
+         (SELECT sum(reading_count) FROM sensor_metrics_1m) AS in_metrics,
+         (SELECT count(*) FROM anomalies) AS anomalies"'
+docker compose exec kafka /opt/kafka/bin/kafka-get-offsets.sh \
+  --bootstrap-server localhost:9092 --topic sensor-readings-dlq
 ```
 
-Expect `sensor_readings`, `sensor_metrics_1m` and `anomalies`, all empty until Day 2.
+Compare with the simulator's `Final counts`, added up over every run since the last reset:
+
+- `readings` equals `valid`.
+- The dead-letter offset (the last number) equals `malformed`.
+- `in_metrics` can be slightly below `readings`, because very late readings are stored but left out of the 1-minute windows.
+- `anomalies` is below `spike` for short runs, because each sensor needs 30 readings of history first.
 
 **6. Check Grafana.** Open http://localhost:3000, sign in with the `.env` values, go to
 Connections → Data sources → TimescaleDB and click **Test**.
+
+**7. Test the streaming logic** inside the Spark container. Outside it, `pytest` runs the simulator tests and skips these.
+
+```bash
+docker compose exec spark python3 -m pytest -p no:cacheprovider /tests/test_stream_job.py
+```
 
 ## Stop or reset
 
@@ -109,6 +122,7 @@ docker compose down -v      # deletes all data; needed after editing db/init.sql
 
 - **Port 5432 is in use:** set `POSTGRES_PORT=5433` in `.env`.
 - **Database password fails after editing `.env`:** the old password is stored in the volume. Reset with `down -v`.
+- **The streaming job reports missing offsets:** it was stopped for longer than Kafka's 24-hour retention. Reset with `down -v`.
 - **Topic is not available:** run `docker compose logs kafka-init`.
 
 ## Design decisions
@@ -116,6 +130,12 @@ docker compose down -v      # deletes all data; needed after editing db/init.sql
 - **Messages are keyed by machine.** Kafka orders messages only within a partition, so this keeps each machine's messages in one partition.
 - **Kafka advertises two addresses.** Clients reconnect to the address the broker gives them: `localhost:9092` on the host, `kafka:29092` inside Docker.
 - **Primary keys support idempotent writes.** `(machine_id, sensor_type, event_time)` identifies a reading, so replaying a batch after a restart can't add a second row. TimescaleDB also requires the time column in the key.
+- **Three queries with separate checkpoints.** Raw readings, metrics and dead letters each track their own progress in Kafka.
+- **At-least-once processing, idempotent database writes.** Spark can replay a batch after a crash. Upserts absorb the repeat in TimescaleDB. The dead-letter topic has no such key, so it may receive a duplicate.
+- **Upserts go through a temporary table.** Spark's JDBC writer can't upsert, so each partition copies its rows in and merges them in one transaction.
+- **Metrics use `update` mode with a 2-minute watermark.** Windows appear within seconds and are corrected as late data arrives. `append` mode would delay each window by about 3 minutes.
+- **Anomalies use a robust z-score.** Each reading is compared with the median and interquartile range of up to 120 earlier readings from the same sensor. A spike would inflate a mean and standard deviation and hide the rest of itself. The cutoff is 6, because 3 would raise about one false alarm per second at 300 readings per second.
+- **Dead letters keep the original bytes.** The reason and source offset travel as Kafka headers, so a record can be traced and replayed.
 - **Topics are created explicitly.** Auto-creation is off, so a mistyped topic name fails instead of creating a new topic.
 - **The simulator separates data from delivery.** `Factory` contains no Kafka code, so its behavior is tested without a broker.
 
@@ -124,17 +144,17 @@ docker compose down -v      # deletes all data; needed after editing db/init.sql
 ```
 ├── docker-compose.yml     Kafka, TimescaleDB, Grafana and Spark
 ├── producer/              sensor simulator
-├── streaming/             Spark jobs (currently a connection check)
+├── streaming/             Spark job, database writes and Spark image
 ├── db/init.sql            tables and hypertables
 ├── grafana/provisioning/  data source, loaded at startup
-└── tests/                 simulator tests
+└── tests/                 simulator and streaming tests
 ```
 
 ## Roadmap
 
 - [x] Docker Compose stack, database schema and sensor simulator
-- [ ] Spark job: validation, dead-letter topic, 1-minute windows, idempotent writes
-- [ ] Anomaly detection
+- [x] Spark job: validation, dead-letter topic, 1-minute windows, idempotent writes
+- [x] Anomaly detection
 - [ ] Grafana dashboard
 - [ ] Restart test and load test, with measured results
 - [ ] GitHub Actions
