@@ -1,0 +1,7 @@
+apiVersion: 1
+providers:
+  - name: sensor-pipeline
+    type: file
+    allowUiUpdates: true  # try changes in the browser, then export them to the JSON file
+    options:
+      path: /etc/grafana/dashboards

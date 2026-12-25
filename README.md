@@ -2,7 +2,7 @@
 
 A streaming data pipeline for factory equipment. Simulated machines send temperature, vibration and pressure readings to Kafka. Spark validates and aggregates them, flags anomalies, and stores the results in TimescaleDB for live Grafana dashboards.
 
-**Status: in progress.** The simulator, streaming job and storage are written. The Grafana dashboard is next; see the [roadmap](#roadmap).
+**Status: in progress.** The pipeline and dashboard are built. Measured results are next; see the [roadmap](#roadmap).
 
 ## Architecture
 
@@ -11,11 +11,9 @@ flowchart LR
     sim["Sensor simulator<br/>(Python)"] --> raw["Kafka<br/>sensor-readings"]
     raw --> spark["Spark Structured<br/>Streaming"]
     spark --> db[("TimescaleDB")]
-    db -.-> grafana["Grafana"]
+    db --> grafana["Grafana"]
     spark -->|bad records| dlq["Kafka<br/>sensor-readings-dlq"]
 ```
-
-Solid arrows have code in this repo today. The dotted arrow is planned.
 
 | Component | Role | Version |
 |---|---|---|
@@ -84,38 +82,47 @@ docker compose exec spark bash /app/run.sh stream_job.py
 
 If it fails to start, `docker compose exec spark bash /app/run.sh check_kafka.py` tests only the Spark-to-Kafka connection.
 
-**5. Check the results** about 30 seconds after the simulator stops.
+**5. Open the dashboard** at http://localhost:3000/d/sensor-pipeline and sign in with the `.env` values. It shows live readings with anomalies marked, throughput, latency and dead letters. If the Machine list is empty, reload the page once data has arrived.
+
+**6. Check the counts** about 30 seconds after the simulator stops.
 
 ```bash
 docker compose exec timescaledb sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "
   SELECT (SELECT count(*) FROM sensor_readings) AS readings,
          (SELECT sum(reading_count) FROM sensor_metrics_1m) AS in_metrics,
+         (SELECT count(*) FROM dead_letters) AS dead_letters,
          (SELECT count(*) FROM anomalies) AS anomalies"'
-docker compose exec kafka /opt/kafka/bin/kafka-get-offsets.sh \
-  --bootstrap-server localhost:9092 --topic sensor-readings-dlq
 ```
 
 Compare with the simulator's `Final counts`, added up over every run since the last reset:
 
-- `readings` equals `valid`.
-- The dead-letter offset (the last number) equals `malformed`.
+- `readings` equals `valid`, and `dead_letters` equals `malformed`.
 - `in_metrics` can be slightly below `readings`, because very late readings are stored but left out of the 1-minute windows.
 - `anomalies` is below `spike` for short runs, because each sensor needs 30 readings of history first.
 
-**6. Check Grafana.** Open http://localhost:3000, sign in with the `.env` values, go to
-Connections → Data sources → TimescaleDB and click **Test**.
-
-**7. Test the streaming logic** inside the Spark container. Outside it, `pytest` runs the simulator tests and skips these.
+**7. Test the streaming and anomaly logic** inside the Spark container. Outside it, `pytest` runs the simulator tests and skips these.
 
 ```bash
-docker compose exec spark python3 -m pytest -p no:cacheprovider /tests/test_stream_job.py
+docker compose exec spark python3 -m pytest -p no:cacheprovider /tests
 ```
+
+## Crash and load tests
+
+Stop the streaming job first; each script starts its own. Results are saved in `results/`.
+
+```bash
+python scripts/crash_test.py   # about 4 minutes
+python scripts/load_test.py    # about 8 minutes
+```
+
+- **Crash test:** kills Spark with SIGKILL while data is flowing, restarts it, and checks that every count matches what was sent.
+- **Load test:** raises the rate from about 300 to 12,000 messages per second, and records latency and whether the job keeps up.
 
 ## Stop or reset
 
 ```bash
 docker compose down         # keeps data
-docker compose down -v      # deletes all data; needed after editing db/init.sql
+docker compose down -v      # deletes all data; needed when db/init.sql changes
 ```
 
 ## Troubleshooting
@@ -134,8 +141,8 @@ docker compose down -v      # deletes all data; needed after editing db/init.sql
 - **At-least-once processing, idempotent database writes.** Spark can replay a batch after a crash. Upserts absorb the repeat in TimescaleDB. The dead-letter topic has no such key, so it may receive a duplicate.
 - **Upserts go through a temporary table.** Spark's JDBC writer can't upsert, so each partition copies its rows in and merges them in one transaction.
 - **Metrics use `update` mode with a 2-minute watermark.** Windows appear within seconds and are corrected as late data arrives. `append` mode would delay each window by about 3 minutes.
-- **Anomalies use a robust z-score.** Each reading is compared with the median and interquartile range of up to 120 earlier readings from the same sensor. A spike would inflate a mean and standard deviation and hide the rest of itself. The cutoff is 6, because 3 would raise about one false alarm per second at 300 readings per second.
-- **Dead letters keep the original bytes.** The reason and source offset travel as Kafka headers, so a record can be traced and replayed.
+- **Anomalies use a robust z-score.** The baseline is the median and interquartile range of up to 120 earlier readings from the same sensor, because a spike would inflate a mean and standard deviation. It is computed once per 10-second slot instead of once per reading, which made the query about 3.6 times faster in a local benchmark. The cutoff is 6, because 3 would raise about one false alarm per second at 300 readings per second.
+- **Dead letters keep the original bytes.** The reason and source offset travel as Kafka headers, so a record can be traced and replayed. A small `dead_letters` table, keyed by Kafka partition and offset, counts them without duplicates.
 - **Topics are created explicitly.** Auto-creation is off, so a mistyped topic name fails instead of creating a new topic.
 - **The simulator separates data from delivery.** `Factory` contains no Kafka code, so its behavior is tested without a broker.
 
@@ -146,7 +153,8 @@ docker compose down -v      # deletes all data; needed after editing db/init.sql
 ├── producer/              sensor simulator
 ├── streaming/             Spark job, database writes and Spark image
 ├── db/init.sql            tables and hypertables
-├── grafana/provisioning/  data source, loaded at startup
+├── grafana/               data source and dashboard, loaded at startup
+├── scripts/               crash and load tests
 └── tests/                 simulator and streaming tests
 ```
 
@@ -155,6 +163,7 @@ docker compose down -v      # deletes all data; needed after editing db/init.sql
 - [x] Docker Compose stack, database schema and sensor simulator
 - [x] Spark job: validation, dead-letter topic, 1-minute windows, idempotent writes
 - [x] Anomaly detection
-- [ ] Grafana dashboard
-- [ ] Restart test and load test, with measured results
+- [x] Grafana dashboard
+- [x] Crash test and load test scripts
+- [ ] Measured results
 - [ ] GitHub Actions

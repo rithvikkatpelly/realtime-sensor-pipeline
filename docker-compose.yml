@@ -84,6 +84,7 @@ services:
       POSTGRES_DB: ${POSTGRES_DB}
     volumes:
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/etc/grafana/dashboards:ro
       - grafana-data:/var/lib/grafana
 
   # Idle container; jobs are started with docker compose exec spark ...

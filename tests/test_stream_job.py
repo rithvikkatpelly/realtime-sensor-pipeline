@@ -1,6 +1,6 @@
 """Run in the spark container, which has Spark and Java:
 
-docker compose exec spark python3 -m pytest -p no:cacheprovider /tests/test_stream_job.py
+docker compose exec spark python3 -m pytest -p no:cacheprovider /tests
 """
 import json
 

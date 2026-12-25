@@ -9,7 +9,7 @@ CREATE TABLE sensor_readings (
     sensor_type  TEXT             NOT NULL,
     event_time   TIMESTAMPTZ      NOT NULL,
     value        DOUBLE PRECISION NOT NULL,
-    ingested_at  TIMESTAMPTZ      NOT NULL DEFAULT now(),  -- latency = ingested_at - event_time
+    ingested_at  TIMESTAMPTZ      NOT NULL DEFAULT clock_timestamp(),  -- latency = ingested_at - event_time
     PRIMARY KEY (machine_id, sensor_type, event_time)
 );
 SELECT create_hypertable('sensor_readings', by_range('event_time', INTERVAL '1 day'));
@@ -42,3 +42,14 @@ CREATE TABLE anomalies (
     PRIMARY KEY (machine_id, sensor_type, event_time, rule)
 );
 CREATE INDEX anomalies_event_time_idx ON anomalies (event_time DESC);
+
+-- One row per invalid record. The records themselves are in the Kafka topic
+-- sensor-readings-dlq; this table exists so they can be counted and charted.
+CREATE TABLE dead_letters (
+    source_partition INTEGER     NOT NULL,
+    source_offset    BIGINT      NOT NULL,
+    received_at      TIMESTAMPTZ NOT NULL,
+    error_reason     TEXT        NOT NULL,
+    PRIMARY KEY (source_partition, source_offset)
+);
+CREATE INDEX dead_letters_received_at_idx ON dead_letters (received_at DESC);
