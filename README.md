@@ -1,8 +1,22 @@
 # Real-time sensor pipeline
 
+[![Tests](https://github.com/rithvikkatpelly/realtime-sensor-pipeline/actions/workflows/tests.yml/badge.svg)](https://github.com/rithvikkatpelly/realtime-sensor-pipeline/actions/workflows/tests.yml)
+
 A streaming data pipeline for factory equipment. Simulated machines send temperature, vibration and pressure readings to Kafka. Spark validates and aggregates them, flags anomalies, and stores the results in TimescaleDB for live Grafana dashboards.
 
-**Status: in progress.** The pipeline and dashboard are built. Measured results are next; see the [roadmap](#roadmap).
+![Grafana dashboard: 89.4K readings stored, 149 anomalies, 417 dead letters, 10.0 s p95 latency, and a pressure spike marked as an anomaly](docs/dashboard.png)
+
+## Results
+
+Measured on a MacBook Air (Apple M4), with every service running in Docker.
+
+| | |
+|---|---|
+| **Throughput** | Kept up at 12,000 messages per second, the highest rate tested |
+| **Latency at that rate** | 6.9 s median, 10.9 s p95, from reading taken to reading stored |
+| **Crash recovery** | Spark killed mid-stream: all 35,700 readings stored, none lost or duplicated |
+
+Each load step ran for 60 seconds. Latency barely changes with load (p95 was 10.3 s at 300 messages per second) because most of it is waiting for the next 10-second batch. Full results: [load test](results/load_test.md), [crash test](results/crash_test.md).
 
 ## Architecture
 
@@ -155,15 +169,13 @@ docker compose down -v      # deletes all data; needed when db/init.sql changes
 ├── db/init.sql            tables and hypertables
 ├── grafana/               data source and dashboard, loaded at startup
 ├── scripts/               crash and load tests
-└── tests/                 simulator and streaming tests
+├── results/               measured crash and load test results
+└── tests/                 simulator, streaming and anomaly tests
 ```
 
-## Roadmap
+## Next steps
 
-- [x] Docker Compose stack, database schema and sensor simulator
-- [x] Spark job: validation, dead-letter topic, 1-minute windows, idempotent writes
-- [x] Anomaly detection
-- [x] Grafana dashboard
-- [x] Crash test and load test scripts
-- [ ] Measured results
-- [ ] GitHub Actions
+- Shorter batch interval, to trade some throughput for lower latency
+- Schema registry, so producers and the job share one versioned message format
+- Kafka with three brokers and replication; this setup has one broker and no failover
+- Deployment to Kubernetes or a managed cloud service

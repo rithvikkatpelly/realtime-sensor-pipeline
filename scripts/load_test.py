@@ -16,7 +16,7 @@ from datetime import date
 
 from common import (
     finish_simulator, machine_description, query, require_idle_stack, save_result,
-    start_job, start_simulator, stop_job, totals, wait_for_totals,
+    start_simulator, streaming_job, totals, wait_for_totals,
 )
 
 SENSORS_PER_MACHINE = 3
@@ -72,20 +72,19 @@ def main() -> int:
 
     require_idle_stack()
     print("Starting the streaming job and warming it up...")
-    start_job()
-    run_step(100, 20)
-
     rows = []
-    for machines in args.machines:
-        print(f"{machines} machines, about {machines * SENSORS_PER_MACHINE:,} messages/sec...")
-        step = run_step(machines, args.duration)
-        rows.append(f"| {machines:,} | {step['rate']:,.0f} | {step['p50']:.1f} s | {step['p95']:.1f} s "
-                    f"| {step['drain']:.0f} s | {verdict(step)} |")
-        print(rows[-1])
-        if step["drain"] > 120:
-            print("Stopping here: the job is far behind.")
-            break
-    stop_job()
+    with streaming_job():
+        run_step(100, 20)
+
+        for machines in args.machines:
+            print(f"{machines} machines, about {machines * SENSORS_PER_MACHINE:,} messages/sec...")
+            step = run_step(machines, args.duration)
+            rows.append(f"| {machines:,} | {step['rate']:,.0f} | {step['p50']:.1f} s | {step['p95']:.1f} s "
+                        f"| {step['drain']:.0f} s | {verdict(step)} |")
+            print(rows[-1])
+            if step["drain"] > 120:
+                print("Stopping here: the job is far behind.")
+                break
 
     save_result("load_test.md", f"""# Load test
 

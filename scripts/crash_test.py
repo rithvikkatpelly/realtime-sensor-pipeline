@@ -13,7 +13,7 @@ from datetime import date
 
 from common import (
     compose, finish_simulator, machine_description, require_idle_stack, save_result,
-    start_job, start_simulator, stop_job, totals, wait_for_totals,
+    start_job, start_simulator, streaming_job, totals, wait_for_totals,
 )
 
 DURATION = 120       # seconds of data; too short for any "very late" reading to be sent
@@ -24,32 +24,31 @@ DOWNTIME = 15
 def main() -> int:
     require_idle_stack()
     print("Starting the streaming job...")
-    start_job()
-    before = totals()
+    with streaming_job():
+        before = totals()
 
-    print(f"Sending data for {DURATION} seconds...")
-    simulator = start_simulator("--machines", "100", "--duration", str(DURATION))
-    time.sleep(KILL_AFTER)
-    at_kill = totals()["readings"] - before["readings"]
-    if at_kill <= 0:
-        simulator.terminate()
-        sys.exit("Nothing had been processed before the kill, so the test would prove nothing.")
+        print(f"Sending data for {DURATION} seconds...")
+        simulator = start_simulator("--machines", "100", "--duration", str(DURATION))
+        time.sleep(KILL_AFTER)
+        at_kill = totals()["readings"] - before["readings"]
+        if at_kill <= 0:
+            simulator.terminate()
+            sys.exit("Nothing had been processed before the kill, so the test would prove nothing.")
 
-    print(f"{at_kill:,} readings stored. Killing the Spark container (SIGKILL)...")
-    compose("kill", "spark")
-    time.sleep(DOWNTIME)
-    print("Restarting Spark and the job...")
-    compose("up", "-d", "spark")
-    start_job()
+        print(f"{at_kill:,} readings stored. Killing the Spark container (SIGKILL)...")
+        compose("kill", "spark")
+        time.sleep(DOWNTIME)
+        print("Restarting Spark and the job...")
+        compose("up", "-d", "spark")
+        start_job()
 
-    sent, _ = finish_simulator(simulator)
-    print("Simulator finished. Waiting for the job to catch up...")
-    expected = {"readings": sent["valid"], "in_metrics": sent["valid"],
-                "dead_letters": sent.get("malformed", 0)}
-    wait_for_totals({k: before[k] + v for k, v in expected.items()}, timeout=180)
-    time.sleep(15)  # one more trigger, so extra rows would show up too
-    after = totals()
-    stop_job()
+        sent, _ = finish_simulator(simulator)
+        print("Simulator finished. Waiting for the job to catch up...")
+        expected = {"readings": sent["valid"], "in_metrics": sent["valid"],
+                    "dead_letters": sent.get("malformed", 0)}
+        wait_for_totals({k: before[k] + v for k, v in expected.items()}, timeout=180)
+        time.sleep(15)  # one more trigger, so extra rows would show up too
+        after = totals()
 
     stored = {name: after[name] - before[name] for name in expected}
     passed = stored == expected

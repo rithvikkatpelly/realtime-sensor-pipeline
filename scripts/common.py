@@ -8,6 +8,8 @@ import re
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -65,6 +67,21 @@ def stop_job() -> None:
         if not job_is_running():
             return
         time.sleep(1)
+
+
+@contextmanager
+def streaming_job() -> Iterator[None]:
+    """Run the streaming job for the length of a with block.
+
+    The job lives in the container, so it would outlive this script if the
+    script failed or was interrupted. This stops it either way.
+    """
+    try:
+        start_job()
+        yield
+    finally:
+        print("Stopping the streaming job...")
+        stop_job()
 
 
 def require_idle_stack() -> None:
