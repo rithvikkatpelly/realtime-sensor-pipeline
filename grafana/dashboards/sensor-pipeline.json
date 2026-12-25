@@ -5,7 +5,7 @@
     "sensors"
   ],
   "schemaVersion": 41,
-  "version": 2,
+  "version": 3,
   "editable": true,
   "refresh": "10s",
   "time": {
@@ -509,7 +509,8 @@
             "fillOpacity": 0,
             "showPoints": "never",
             "spanNulls": false
-          }
+          },
+          "min": 0
         },
         "overrides": [
           {
@@ -580,7 +581,8 @@
             "fillOpacity": 0,
             "showPoints": "never",
             "spanNulls": false
-          }
+          },
+          "min": 0
         },
         "overrides": [
           {
