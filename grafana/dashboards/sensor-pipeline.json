@@ -5,7 +5,7 @@
     "sensors"
   ],
   "schemaVersion": 41,
-  "version": 1,
+  "version": 2,
   "editable": true,
   "refresh": "10s",
   "time": {
@@ -287,7 +287,7 @@
       "gridPos": {
         "x": 0,
         "y": 4,
-        "w": 16,
+        "w": 14,
         "h": 9
       },
       "targets": [
@@ -387,15 +387,15 @@
       "id": 6,
       "type": "table",
       "title": "Latest anomalies",
-      "description": "",
+      "description": "Score is the robust z-score. It is empty when a reading crossed a fixed alarm limit instead.",
       "datasource": {
         "type": "grafana-postgresql-datasource",
         "uid": "timescaledb"
       },
       "gridPos": {
-        "x": 16,
+        "x": 14,
         "y": 4,
-        "w": 8,
+        "w": 10,
         "h": 9
       },
       "targets": [
@@ -408,7 +408,7 @@
           "editorMode": "code",
           "rawQuery": true,
           "format": "table",
-          "rawSql": "SELECT event_time AS \"Time\", machine_id AS \"Machine\", sensor_type AS \"Sensor\", rule AS \"Rule\", value AS \"Value\", score AS \"Score\" FROM anomalies WHERE $__timeFilter(event_time) ORDER BY event_time DESC LIMIT 50"
+          "rawSql": "SELECT event_time AS \"Time\", machine_id AS \"Machine\", sensor_type AS \"Sensor\", value AS \"Value\", score AS \"Score\" FROM anomalies WHERE $__timeFilter(event_time) ORDER BY event_time DESC LIMIT 50"
         }
       ],
       "fieldConfig": {
@@ -417,7 +417,10 @@
           "color": {
             "mode": "palette-classic"
           },
-          "decimals": 1
+          "decimals": 1,
+          "custom": {
+            "minWidth": 50
+          }
         },
         "overrides": [
           {
@@ -429,6 +432,34 @@
               {
                 "id": "unit",
                 "value": "time:HH:mm:ss"
+              },
+              {
+                "id": "custom.width",
+                "value": 75
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Machine"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 110
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Sensor"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 100
               }
             ]
           }
